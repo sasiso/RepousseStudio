@@ -205,6 +205,8 @@ class StudioPage(QWidget):
 
     def generate(self):
         self._regen_timer.stop()
+        if not self.library.is_open:  # late timer after the library was closed
+            return
         if self.library.count_stamps() == 0:
             self.suggestions = []
             self.list.clear()
@@ -313,6 +315,8 @@ class StudioPage(QWidget):
         self._set_actions_enabled(False)
 
     def select(self, row: int):
+        if not self.library.is_open:
+            return
         if row < 0 or row >= len(self.suggestions):
             self.clear_preview()
             return

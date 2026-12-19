@@ -135,6 +135,7 @@ class Library:
 
     # ------------------------------------------------------------ storage
     def _open(self) -> None:
+        self._closed = False
         self.images_dir.mkdir(parents=True, exist_ok=True)
         self.thumbs_dir.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.db_path)
@@ -175,7 +176,12 @@ class Library:
     def thumbs_dir(self) -> Path:
         return self.data_dir / "thumbs"
 
+    @property
+    def is_open(self) -> bool:
+        return not getattr(self, "_closed", False)
+
     def close(self) -> None:
+        self._closed = True
         try:
             self.db.close()
         except Exception:  # pragma: no cover - already closed

@@ -476,3 +476,16 @@ def test_old_v1_library_upgraded(tmp_path, photo):
         assert lib.add_stamp(photo, Shape.ROUND, 5, 5).serial == "R50-002"
     finally:
         lib.close()
+
+
+@req("REQ-029")
+def test_late_timer_after_library_closed_is_harmless(qtbot, tmp_path):
+    from repousse_studio.ui.studio_page import StudioPage
+    lib = Library(tmp_path / "x")
+    page = StudioPage(lib)
+    qtbot.addWidget(page)
+    page.wire_width.setValue(3.0)   # starts the regenerate timer
+    lib.close()
+    assert not lib.is_open
+    page.generate()                 # what the timer would do: must not raise
+    page.select(0)

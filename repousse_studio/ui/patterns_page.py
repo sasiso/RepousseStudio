@@ -118,6 +118,8 @@ class PatternsPage(QWidget):
         return self.patterns[row] if 0 <= row < len(self.patterns) else None
 
     def select(self, row: int):
+        if not self.library.is_open:
+            return
         p = self.patterns[row] if 0 <= row < len(self.patterns) else None
         for b in (self.rename_btn, self.delete_btn, self.export_btn):
             b.setEnabled(p is not None)
