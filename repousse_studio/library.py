@@ -20,6 +20,7 @@ from typing import Iterable
 from PIL import Image, UnidentifiedImageError
 
 from . import serials
+from .geometry import SilhouetteCache
 from .models import (
     MAX_SIZE_MM,
     MIN_SIZE_MM,
@@ -30,7 +31,7 @@ from .models import (
     Stamp,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 THUMB_PX = 256
 DB_NAME = "library.sqlite3"
 
@@ -145,7 +146,22 @@ class Library:
             (str(SCHEMA_VERSION),),
         )
         self.db.execute("INSERT OR IGNORE INTO meta(key, value) VALUES('serial_seq', '0')")
+        self._migrate()
         self.db.commit()
+        self.silhouettes = SilhouetteCache(self.image_file)
+
+    def _migrate(self) -> None:
+        """Bring older databases up to SCHEMA_VERSION. Safe to run every start."""
+        def cols(table):
+            return {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}
+        s = cols("stamps")
+        if "mirror" not in s:
+            self.db.execute("ALTER TABLE stamps ADD COLUMN mirror INTEGER NOT NULL DEFAULT 0")
+        if "original_path" not in s:
+            self.db.execute("ALTER TABLE stamps ADD COLUMN original_path TEXT NOT NULL DEFAULT ''")
+        if "fit" not in cols("patterns"):
+            self.db.execute("ALTER TABLE patterns ADD COLUMN fit TEXT NOT NULL DEFAULT 'box'")
+        self.db.execute("UPDATE meta SET value=? WHERE key='schema_version'", (str(SCHEMA_VERSION),))
 
     @property
     def db_path(self) -> Path:
@@ -199,20 +215,36 @@ class Library:
         return serial
 
     # ------------------------------------------------------------ photos
-    def _store_photo(self, src: Path) -> tuple[str, str]:
+    def _store_photo(self, src: Path, face: Image.Image | None = None) -> tuple[str, str, str]:
+        """Returns (image, thumb, original). With a cut-out `face`, the face PNG is
+        the stamp image and the untouched photo is kept as the original."""
         key = uuid.uuid4().hex[:12]
         ext = src.suffix.lower() or ".png"
-        image_name = f"{key}{ext}"
-        shutil.copy2(src, self.images_dir / image_name)
+        original_name = ""
+        if face is not None:
+            original_name = f"{key}_orig{ext}"
+            shutil.copy2(src, self.images_dir / original_name)
+            image_name = f"{key}.png"
+            face.convert("RGBA").save(self.images_dir / image_name)
+        else:
+            image_name = f"{key}{ext}"
+            shutil.copy2(src, self.images_dir / image_name)
         thumb_name = f"{key}.png"
-        with Image.open(src) as im:
+        with Image.open(self.images_dir / image_name) as im:
             im = im.convert("RGBA")
             im.thumbnail((THUMB_PX, THUMB_PX))
             im.save(self.thumbs_dir / thumb_name)
-        return image_name, thumb_name
+        return image_name, thumb_name, original_name
 
-    def _remove_photo(self, image_path: str, thumb_path: str) -> None:
-        for p in (self.images_dir / image_path, self.thumbs_dir / thumb_path):
+    def original_file(self, stamp: Stamp) -> Path:
+        """The untouched photo (falls back to the stamp image)."""
+        return self.images_dir / (stamp.original_path or stamp.image_path)
+
+    def _remove_photo(self, image_path: str, thumb_path: str, original_path: str = "") -> None:
+        paths = [self.images_dir / image_path, self.thumbs_dir / thumb_path]
+        if original_path:
+            paths.append(self.images_dir / original_path)
+        for p in paths:
             try:
                 p.unlink()
             except FileNotFoundError:
@@ -234,6 +266,8 @@ class Library:
             notes=row["notes"],
             created_at=row["created_at"],
             deleted_at=row["deleted_at"],
+            mirror=bool(row["mirror"]),
+            original_path=row["original_path"],
         )
 
     def add_stamp(
@@ -245,7 +279,10 @@ class Library:
         name: str = "",
         tags: Iterable[str] | str | None = None,
         notes: str = "",
+        face: Image.Image | None = None,
+        mirror: bool = False,
     ) -> Stamp:
+        """`face`: optional cut-out of the photo (RGBA) to use as the stamp image."""
         try:
             shape = Shape(shape)
         except ValueError:
@@ -253,19 +290,21 @@ class Library:
         w = validate_size("Width", width_mm)
         h = validate_size("Height", height_mm)
         src = validate_image(photo)
-        image_name, thumb_name = self._store_photo(src)
+        image_name, thumb_name, original_name = self._store_photo(src, face)
         try:
             serial = self._issue_serial(shape, w, h)
             cur = self.db.execute(
                 "INSERT INTO stamps(serial, shape, width_mm, height_mm, image_path, thumb_path,"
-                " name, tags, notes, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                " name, tags, notes, created_at, mirror, original_path)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                 (serial, shape.value, w, h, image_name, thumb_name, name.strip(),
-                 json.dumps(_clean_tags(tags)), notes.strip(), _now()),
+                 json.dumps(_clean_tags(tags)), notes.strip(), _now(), int(bool(mirror)),
+                 original_name),
             )
             self.db.commit()
         except Exception:
             self.db.rollback()
-            self._remove_photo(image_name, thumb_name)
+            self._remove_photo(image_name, thumb_name, original_name)
             raise
         return self.get_stamp(cur.lastrowid)
 
@@ -290,8 +329,12 @@ class Library:
         tags: Iterable[str] | str | None = None,
         notes: str | None = None,
         photo: str | os.PathLike | None = None,
+        face: Image.Image | None = None,
+        mirror: bool | None = None,
     ) -> Stamp:
-        """Edits details. The serial is never changed (it is engraved)."""
+        """Edits details. The serial is never changed (it is engraved).
+        `photo` replaces the picture; `face` is an optional cut-out of it.
+        `face` alone re-cuts the stamp from its kept original photo."""
         stamp = self.get_stamp(stamp_id)
         if stamp is None:
             raise ValidationError("Stamp not found")
@@ -310,16 +353,19 @@ class Library:
             stamp.tags = _clean_tags(tags)
         if notes is not None:
             stamp.notes = notes.strip()
+        if mirror is not None:
+            stamp.mirror = bool(mirror)
         old_photo = None
-        if photo is not None:
-            src = validate_image(photo)
-            old_photo = (stamp.image_path, stamp.thumb_path)
-            stamp.image_path, stamp.thumb_path = self._store_photo(src)
+        if photo is not None or face is not None:
+            src = validate_image(photo) if photo is not None else self.original_file(stamp)
+            old_photo = (stamp.image_path, stamp.thumb_path, stamp.original_path)
+            stamp.image_path, stamp.thumb_path, stamp.original_path = self._store_photo(src, face)
         self.db.execute(
             "UPDATE stamps SET shape=?, width_mm=?, height_mm=?, name=?, tags=?, notes=?,"
-            " image_path=?, thumb_path=? WHERE id=?",
+            " image_path=?, thumb_path=?, mirror=?, original_path=? WHERE id=?",
             (stamp.shape.value, stamp.width_mm, stamp.height_mm, stamp.name,
-             json.dumps(stamp.tags), stamp.notes, stamp.image_path, stamp.thumb_path, stamp_id),
+             json.dumps(stamp.tags), stamp.notes, stamp.image_path, stamp.thumb_path,
+             int(stamp.mirror), stamp.original_path, stamp_id),
         )
         self.db.commit()
         if old_photo:
@@ -343,7 +389,7 @@ class Library:
             return
         self.db.execute("DELETE FROM stamps WHERE id=?", (stamp_id,))
         self.db.commit()
-        self._remove_photo(stamp.image_path, stamp.thumb_path)
+        self._remove_photo(stamp.image_path, stamp.thumb_path, stamp.original_path)
 
     def list_stamps(
         self,
@@ -386,6 +432,7 @@ class Library:
         motif: str = "",
         notes: str = "",
         wire_length_mm: float = 180.0,
+        fit: str = "outline",
     ) -> Pattern:
         name = (name or "").strip()
         if not name:
@@ -403,10 +450,12 @@ class Library:
             raise ValidationError("Spacing cannot be negative")
         if wire_length_mm <= 0:
             raise ValidationError("Wire length must be above 0 mm")
+        if fit not in ("outline", "box"):
+            raise ValidationError("Spacing must be 'outline' or 'box'")
         cur = self.db.execute(
             "INSERT INTO patterns(name, wire_width_mm, wire_length_mm, spacing_mm, motif, notes,"
-            " created_at) VALUES(?,?,?,?,?,?,?)",
-            (name, w, float(wire_length_mm), float(spacing_mm), motif, notes.strip(), _now()),
+            " created_at, fit) VALUES(?,?,?,?,?,?,?,?)",
+            (name, w, float(wire_length_mm), float(spacing_mm), motif, notes.strip(), _now(), fit),
         )
         pid = cur.lastrowid
         self.db.executemany(
@@ -434,7 +483,8 @@ class Library:
                 break
         return Pattern(
             id=row["id"], name=row["name"], wire_width_mm=row["wire_width_mm"],
-            spacing_mm=row["spacing_mm"], wire_length_mm=row["wire_length_mm"], items=items, motif=row["motif"],
+            spacing_mm=row["spacing_mm"], wire_length_mm=row["wire_length_mm"], fit=row["fit"],
+            items=items, motif=row["motif"],
             notes=row["notes"], created_at=row["created_at"], needs_attention=attention,
         )
 

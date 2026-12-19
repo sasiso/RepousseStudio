@@ -8,7 +8,9 @@ from __future__ import annotations
 import itertools
 import random
 from dataclasses import dataclass, field
+from typing import Callable
 
+from .geometry import min_offset
 from .models import PatternItem, Stamp
 
 # Each motif: list of (letter, extra rotation). Flip = same stamp turned 180°.
@@ -36,6 +38,8 @@ class Suggestion:
     motif: str
     sequence: list[tuple[Stamp, int]]  # one repeat unit: (stamp, rotation)
     score: float
+    name: str = ""  # e.g. a name the AI gave the idea
+    note: str = ""
 
     @property
     def items(self) -> list[PatternItem]:
@@ -47,6 +51,8 @@ class Suggestion:
 
     @property
     def title(self) -> str:
+        if self.name:
+            return f"{self.motif}: {self.name}"
         unique: list[str] = []
         for s in self.serials:
             if s not in unique:
@@ -186,9 +192,11 @@ class Layout:
     def strike_count(self) -> int:
         return len(self.placements)
 
+    fit: str = "box"
+
     @property
     def used_length_mm(self) -> float:
-        return self.placements[-1].end_mm if self.placements else 0.0
+        return max((p.end_mm for p in self.placements), default=0.0)
 
     def steps(self) -> list[str]:
         return [
@@ -197,14 +205,24 @@ class Layout:
         ]
 
 
+FITS = ("outline", "box")
+
+
 def build_layout(
     sequence: list[tuple[Stamp, int]],
     wire_length_mm: float,
     spacing_mm: float = 0.5,
     wire_width_mm: float = 0.0,
     max_strikes: int = 2000,
+    silhouette_of: Callable | None = None,
 ) -> Layout:
-    """Repeat the motif from 0 mm until the next strike would pass the wire end."""
+    """Repeat the motif from 0 mm until the next strike would pass the wire end.
+
+    Box fit (default): each strike starts `spacing_mm` after the previous box ends.
+    Outline fit (pass `silhouette_of(stamp, rotation)`): each strike moves as close
+    as its real outline allows, keeping `spacing_mm` between outlines — so shapes
+    such as triangles can nest.
+    """
     if not sequence:
         raise ValueError("Sequence is empty")
     if wire_length_mm <= 0:
@@ -212,15 +230,30 @@ def build_layout(
     if spacing_mm < 0:
         raise ValueError("Spacing cannot be negative")
     placements: list[Placement] = []
+    sils: list = []
     pos = 0.0
     i = 0
     while len(placements) < max_strikes:
         stamp, rot = sequence[i % len(sequence)]
         length = stamp.along(rot)
+        if silhouette_of is not None:
+            sil = silhouette_of(stamp, rot)
+            if placements:
+                prev = placements[-1].start_mm
+                pos = prev  # never step backwards
+                for p, ps in list(zip(placements, sils))[-4:]:
+                    pos = max(pos, p.start_mm + min_offset(ps, sil, spacing_mm))
+                # Never closer than the previous strike's start + a sliver,
+                # so strikes stay in order along the wire.
+                pos = max(pos, prev + 0.05)
         end = pos + length
         if end > wire_length_mm + 1e-9:
             break
         placements.append(Placement(len(placements) + 1, stamp, rot, round(pos, 2), round(end, 2)))
-        pos = end + spacing_mm
+        if silhouette_of is not None:
+            sils.append(sil)
+        else:
+            pos = end + spacing_mm
         i += 1
-    return Layout(wire_width_mm, wire_length_mm, spacing_mm, placements)
+    return Layout(wire_width_mm, wire_length_mm, spacing_mm, placements,
+                  fit="outline" if silhouette_of is not None else "box")

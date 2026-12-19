@@ -61,6 +61,18 @@ Main goal: **usability at the bench and in front of a client.**
 | REQ-031 | Cataloguing flow: Enter / Ctrl+Enter = Save & Next; after saving, a large banner shows the serial to engrave and the cursor goes back to the size field. Deleting a stamp forever lists the saved patterns that use it. |
 | REQ-025 | Client mode shows patterns full screen with large previews and no edit controls; arrow keys browse, Esc exits. It uses client-friendly wording (no serials or motif names) and hides patterns that need attention. |
 
+## Photos, outlines and AI (v0.2)
+
+| ID | Requirement |
+|---|---|
+| REQ-032 | Theme: Light, Dark or Follow Windows (View → Theme or File → Settings). The choice is remembered. Light and Dark set every colour explicitly, so text stays readable whatever Windows' own dark mode is. |
+| REQ-033 | When a photo is added, the stamp face is cut out of the background automatically (largest object, holes filled) and shown on a checkerboard. The user can choose Auto cut-out, Round/oval outline, Rectangle outline or Keep whole photo, and adjust edge sensitivity. If no clear edge is found, the photo is kept and a plain message says what to try. The untouched photo is kept too, so the stamp can be re-cut later. |
+| REQ-034 | The shape (round, square, oval, triangle, diamond, other) and the height/width ratio are suggested from the outline, unless the user has already set them. |
+| REQ-035 | A stamp can be marked "photo shows the steel face"; previews, sheets and spacing then use the mirror image (the mark it leaves on the metal). |
+| REQ-036 | Pattern spacing can follow each stamp's real outline (default) instead of its box: strikes move as close as their outlines allow while keeping the gap, never overlap, and stay in order. Triangles flipped up/down nest. Box spacing is still available. Saved patterns remember which spacing they use. |
+| REQ-037 | AI ideas: from Pattern Studio, the user can ask Claude for pattern ideas from their own stamps with a short brief. The request includes only stamps that fit the wire and a contact sheet of their faces. Every returned idea is checked (known serial, allowed rotation, fits the wire, 1–8 strikes); failing ideas are dropped and counted. Missing key, network and API errors give a plain message. The call runs in the background so the app stays responsive. |
+| REQ-038 | Settings (theme, Claude API key, AI model) are saved in the library folder; the key can also come from the ANTHROPIC_API_KEY environment variable. Older libraries are upgraded automatically on start. |
+
 ## Quality
 
 | ID | Requirement |

@@ -9,28 +9,11 @@ from PySide6.QtWidgets import QMessageBox, QWidget
 from ..generator import Layout, build_layout
 from ..library import Library
 from ..models import Pattern, Stamp
-from ..render import to_png_bytes
+from ..render import make_layout, to_png_bytes
 
-ACCENT = "#b8862b"
+from .theme import ACCENT, stylesheet  # noqa: E402,F401
 
-STYLE = f"""
-QWidget {{ font-size: 11pt; }}
-QPushButton {{ padding: 7px 16px; border-radius: 6px; border: 1px solid #c9c2b4;
-              background: #faf7f0; }}
-QPushButton:hover {{ background: #f1e7d0; }}
-QPushButton:disabled {{ color: #a8a8a8; background: #f2f2f2; }}
-QPushButton[primary="true"] {{ background: {ACCENT}; color: white; border: 1px solid #94691c;
-                              font-weight: 600; }}
-QPushButton[primary="true"]:hover {{ background: #a57620; }}
-QPushButton[primary="true"]:disabled {{ background: #d9c9a6; color: #f6f6f6; }}
-QLineEdit, QComboBox {{ padding: 4px; min-height: 22px; }}
-QDoubleSpinBox, QSpinBox {{ min-height: 26px; }}
-QTabBar::tab {{ padding: 10px 22px; font-size: 12pt; }}
-QTabBar::tab:selected {{ color: {ACCENT}; font-weight: 600; }}
-QLabel[role="serial"] {{ font-size: 20pt; font-weight: 700; color: #3a3a3a; }}
-QLabel[role="error"] {{ color: #b00020; }}
-QLabel[role="hint"] {{ color: #777; }}
-"""
+STYLE = stylesheet("light")
 
 
 def pil_to_pixmap(img: Image.Image) -> QPixmap:
@@ -62,7 +45,8 @@ def pattern_layout(library: Library, pattern: Pattern) -> Layout | None:
     seq = pattern_sequence(library, pattern)
     if not seq:
         return None
-    return build_layout(seq, pattern.wire_length_mm, pattern.spacing_mm, pattern.wire_width_mm)
+    return make_layout(library, seq, pattern.wire_length_mm, pattern.spacing_mm,
+                       pattern.wire_width_mm, pattern.fit)
 
 
 def confirm(parent: QWidget, title: str, text: str) -> bool:

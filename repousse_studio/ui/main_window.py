@@ -4,19 +4,23 @@ from __future__ import annotations
 from datetime import date
 
 from PySide6.QtCore import QTimer
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QAction, QActionGroup, QKeySequence
 from PySide6.QtWidgets import (
     QFileDialog,
     QLabel,
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QApplication,
     QTabWidget,
 )
 
 from .. import __version__
 from ..demo import load_demo_stamps
 from ..library import Library, ValidationError
+from ..settings import Settings
+from .settings_dialog import THEME_LABELS, SettingsDialog
+from .theme import apply_theme
 from .client_mode import ClientModeWindow
 from .common import confirm
 from .patterns_page import PatternsPage
@@ -28,16 +32,17 @@ UNDO_SECONDS = 15
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, library: Library):
+    def __init__(self, library: Library, settings: Settings | None = None):
         super().__init__()
         self.library = library
+        self.settings = settings or Settings(library.data_dir)
         self.client: ClientModeWindow | None = None
         self._undo_ids: list[int] = []
         self.setWindowTitle("RepousseStudio")
         self.resize(1280, 820)
 
         self.stamps = StampsPage(library)
-        self.studio = StudioPage(library)
+        self.studio = StudioPage(library, self.settings)
         self.patterns = PatternsPage(library)
         self.tabs = QTabWidget()
         self.tabs.addTab(self.stamps, "Stamps")
@@ -52,6 +57,7 @@ class MainWindow(QMainWindow):
         self.stamps.libraryChanged.connect(self._library_changed)
         self.studio.patternSaved.connect(lambda _p: self.patterns.refresh())
         self.patterns.showClientMode.connect(self.open_client_mode)
+        self.studio.settingsRequested.connect(self.open_settings)
         self.tabs.currentChanged.connect(self._tab_changed)
 
         # Status bar with Undo.
@@ -89,11 +95,22 @@ class MainWindow(QMainWindow):
         self.act_restore = self._act("Restore from backup…", self.restore_clicked)
         self.act_quit = self._act("Quit", self.close, "Ctrl+Q")
         self.act_about = self._act("About", self.about)
+        self.act_settings = self._act("Settings…", self.open_settings, "Ctrl+,")
+        self.theme_group = QActionGroup(self)
+        self.theme_actions = {}
+        for key, label in THEME_LABELS.items():
+            a = QAction(label, self, checkable=True)
+            a.setChecked(self.settings.get("theme") == key)
+            a.triggered.connect(lambda _=False, k=key: self.set_theme(k))
+            self.theme_group.addAction(a)
+            self.theme_actions[key] = a
 
     def _build_menus(self):
         m = self.menuBar().addMenu("&File")
         m.addAction(self.act_backup)
         m.addAction(self.act_restore)
+        m.addSeparator()
+        m.addAction(self.act_settings)
         m.addSeparator()
         m.addAction(self.act_quit)
         m = self.menuBar().addMenu("&Stamps")
@@ -106,6 +123,9 @@ class MainWindow(QMainWindow):
         m.addAction(self.act_demo)
         m = self.menuBar().addMenu("&View")
         m.addAction(self.act_client)
+        tm = m.addMenu("Theme")
+        for a in self.theme_actions.values():
+            tm.addAction(a)
         m = self.menuBar().addMenu("&Help")
         m.addAction(self.act_about)
 
@@ -208,6 +228,24 @@ class MainWindow(QMainWindow):
         self.stamps.refresh()
         self.patterns.refresh()
         self.show_status("Library restored.")
+
+    # ------------------------------------------------------------ settings
+    def set_theme(self, name: str):
+        self.settings.set("theme", name)
+        self.theme_actions[name].setChecked(True)
+        app = QApplication.instance()
+        if app is not None:
+            apply_theme(app, name)
+
+    def _exec_dialog(self, dlg) -> int:
+        """Separate so tests can drive dialogs without blocking."""
+        return dlg.exec()
+
+    def open_settings(self):
+        dlg = SettingsDialog(self.settings, self)
+        if self._exec_dialog(dlg):
+            self.set_theme(self.settings.get("theme"))
+            self.show_status("Settings saved.")
 
     def about(self):
         QMessageBox.about(

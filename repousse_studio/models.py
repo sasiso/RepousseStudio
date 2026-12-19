@@ -50,6 +50,8 @@ class Stamp:
     notes: str = ""
     created_at: str = ""
     deleted_at: str | None = None
+    mirror: bool = False  # photo shows the steel face: flip it to show the mark it leaves
+    original_path: str = ""  # untouched photo (relative to images folder), if a cut-out was made
 
     @property
     def size_mm(self) -> float:
@@ -90,4 +92,5 @@ class Pattern:
     notes: str = ""
     created_at: str = ""
     wire_length_mm: float = 180.0
+    fit: str = "outline"
     needs_attention: bool = False

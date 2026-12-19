@@ -6,6 +6,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+from .geometry import face_image
 from .generator import Layout, Placement, build_layout
 from .library import Library
 from .models import Stamp
@@ -27,15 +28,12 @@ class _FaceCache:
         self._cache: dict[tuple[int, int, int, int], Image.Image] = {}
 
     def get(self, stamp: Stamp, rotation: int, w_px: int, h_px: int) -> Image.Image:
-        key = (stamp.id, rotation, w_px, h_px)
+        key = (stamp.id, stamp.image_path, stamp.mirror, rotation, w_px, h_px)
         if key not in self._cache:
             try:
-                with Image.open(self.library.image_file(stamp)) as im:
-                    face = im.convert("RGBA")
+                face = face_image(self.library.image_file(stamp), rotation, stamp.mirror)
             except OSError:
                 face = Image.new("RGBA", (64, 64), (200, 0, 0, 255))
-            if rotation:
-                face = face.rotate(-rotation, expand=True)  # clockwise
             self._cache[key] = face.resize((max(1, w_px), max(1, h_px)), Image.LANCZOS)
         return self._cache[key]
 
@@ -120,12 +118,22 @@ def wrap_rows(strip: Image.Image, max_width: int, gap: int = 8) -> Image.Image:
     return out
 
 
+def make_layout(library: Library, sequence: list[tuple[Stamp, int]], wire_length_mm: float,
+                spacing_mm: float, wire_width_mm: float, fit: str = "outline") -> Layout:
+    """Layout with the library's silhouettes when fit == 'outline'."""
+    return build_layout(sequence, wire_length_mm, spacing_mm, wire_width_mm,
+                        silhouette_of=library.silhouettes if fit == "outline" else None)
+
+
 def render_preview(library: Library, sequence: list[tuple[Stamp, int]], wire_width_mm: float,
                    spacing_mm: float = 0.5, repeats: int = 3, px_per_mm: float = 20,
-                   numbers: bool = False, background: tuple | None = PAPER) -> Image.Image:
+                   numbers: bool = False, background: tuple | None = PAPER,
+                   fit: str = "outline") -> Image.Image:
     """A few repeats of a motif — used for suggestion thumbnails and client mode."""
     unit = sum(s.along(r) for s, r in sequence) + spacing_mm * len(sequence)
-    layout = build_layout(sequence, unit * repeats, spacing_mm, wire_width_mm)
+    layout = make_layout(library, sequence * repeats, unit * repeats, spacing_mm,
+                         wire_width_mm, fit)
+    layout.wire_length_mm = max(layout.used_length_mm, 1.0)
     return render_strip(library, layout, px_per_mm, numbers=numbers, background=background)
 
 

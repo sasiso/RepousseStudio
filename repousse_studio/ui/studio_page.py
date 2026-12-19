@@ -1,9 +1,10 @@
 """Pattern Studio: wire width in → suggestions → preview + bench steps → save."""
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QFont, QFontDatabase, QIcon
 from PySide6.QtWidgets import (
+    QComboBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -21,18 +22,41 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..generator import Suggestion, build_layout, suggest_patterns
+from .. import ai
+from ..generator import Suggestion, suggest_patterns
 from ..library import Library, ValidationError
-from ..render import export_reference_sheet, render_preview, render_wrapped
+from ..render import export_reference_sheet, make_layout, render_preview, render_wrapped
+from ..settings import Settings
 from .common import mark_primary, pil_to_pixmap
+
+
+class AIWorker(QThread):
+    """Runs the AI request off the UI thread."""
+    done = Signal(object)
+
+    def __init__(self, fn, parent=None):
+        super().__init__(parent)
+        self.fn = fn
+
+    def run(self):
+        try:
+            result = self.fn()
+        except Exception as e:  # never crash the app on a bad reply
+            result = ai.AIResult(message=f"AI ideas failed: {e}")
+        self.done.emit(result)
 
 
 class StudioPage(QWidget):
     patternSaved = Signal(object)
+    settingsRequested = Signal()
 
-    def __init__(self, library: Library, parent=None):
+    def __init__(self, library: Library, settings: Settings | None = None, parent=None):
         super().__init__(parent)
         self.library = library
+        self.settings = settings or Settings(library.data_dir)
+        self.ai_transport = None   # tests inject a fake transport
+        self.ai_sync = False       # tests run the AI call on the UI thread
+        self._ai_worker: AIWorker | None = None
         self._resize_timer = QTimer(self)
         self._resize_timer.setSingleShot(True)
         self._resize_timer.timeout.connect(lambda: self.select(self.list.currentRow()))
@@ -52,6 +76,11 @@ class StudioPage(QWidget):
         self.min_fill.setValue(50)
         self.min_fill.setSuffix(" %")
         self.min_fill.setToolTip("How much of the wire width a stamp must cover")
+        self.fit = QComboBox()
+        self.fit.addItem("By outline (shapes nest)", "outline")
+        self.fit.addItem("By box (simple)", "box")
+        self.fit.setToolTip("Outline: strikes move as close as their real shape allows,\n"
+                            "e.g. triangles alternate up/down. Box: each strike starts after the last box.")
 
         self.generate_btn = QPushButton("Generate patterns")
         mark_primary(self.generate_btn)
@@ -73,9 +102,14 @@ class StudioPage(QWidget):
         form.addRow("Wire length", self.wire_length)
         form.addRow("Gap between strikes", self.spacing)
         form.addRow("Min. fill of width", self.min_fill)
+        form.addRow("Spacing", self.fit)
         buttons = QHBoxLayout()
         buttons.addWidget(self.generate_btn, 2)
         buttons.addWidget(self.shuffle_btn, 1)
+        self.ai_btn = QPushButton("✨  AI ideas…")
+        self.ai_btn.setToolTip("Ask Claude for pattern ideas from your own stamps (needs an API key)")
+        self.ai_btn.clicked.connect(self.ai_clicked)
+        buttons.addWidget(self.ai_btn, 1)
 
         self.message = QLabel("Enter your wire width and press Generate.")
         self.message.setWordWrap(True)
@@ -138,6 +172,7 @@ class StudioPage(QWidget):
         root.addWidget(split)
         for sp in (self.wire_length, self.spacing):
             sp.valueChanged.connect(lambda *_: self.select(self.list.currentRow()))
+        self.fit.currentIndexChanged.connect(lambda *_: self._refresh_icons())
         self._set_actions_enabled(False)
 
     def _spin(self, lo, hi, val, suffix) -> QDoubleSpinBox:
@@ -183,12 +218,7 @@ class StudioPage(QWidget):
             min_fill=self.min_fill.value() / 100, seed=self.seed,
         )
         self.suggestions = result.suggestions
-        self.list.clear()
-        for s in self.suggestions:
-            img = render_preview(self.library, s.sequence, self.wire_width.value(),
-                                 self.spacing.value(), repeats=3, px_per_mm=8)
-            item = QListWidgetItem(QIcon(pil_to_pixmap(img)), s.title)
-            self.list.addItem(item)
+        self._refresh_icons(keep_row=False)
         if result.suggestions:
             self.message.setText(
                 f"{len(result.suggestions)} ideas from {len(result.candidates)} stamps that fit "
@@ -199,6 +229,76 @@ class StudioPage(QWidget):
             self.message.setText(result.message)
             self.clear_preview()
 
+    def _icon_for(self, s: Suggestion) -> QIcon:
+        img = render_preview(self.library, s.sequence, self.gen_width, self.spacing.value(),
+                             repeats=3, px_per_mm=8, fit=self.fit.currentData())
+        return QIcon(pil_to_pixmap(img))
+
+    def _refresh_icons(self, keep_row: bool = True):
+        row = self.list.currentRow()
+        self.list.blockSignals(True)
+        self.list.clear()
+        for s in self.suggestions:
+            item = QListWidgetItem(self._icon_for(s), s.title)
+            if s.note:
+                item.setToolTip(s.note)
+            self.list.addItem(item)
+        self.list.blockSignals(False)
+        if keep_row and 0 <= row < len(self.suggestions):
+            self.list.setCurrentRow(row)
+            self.select(row)
+
+    # ------------------------------------------------------------ AI ideas
+    def _ask_ai_brief(self) -> tuple[str, bool]:
+        return QInputDialog.getText(
+            self, "AI pattern ideas",
+            f"What should the patterns be like? ({self.wire_width.value():g} mm wire)\n"
+            "e.g. floral, for a bangle, bold and symmetric", text="")
+
+    def ai_clicked(self):
+        if not self.settings.api_key:
+            self.message.setText("AI ideas need a Claude API key. Add it in File → Settings.")
+            self.settingsRequested.emit()
+            return
+        brief, ok = self._ask_ai_brief()
+        if ok:
+            self.ask_ai(brief)
+
+    def ask_ai(self, brief: str):
+        if self.library.count_stamps() == 0:
+            self.message.setText("Your library is empty. Add stamps first.")
+            return
+        self.gen_width = self.wire_width.value()
+        width = self.gen_width
+
+        key = self.settings.api_key
+        prep = ai.prepare(self.library, width, brief, key, self.settings.get("ai_model"))
+        transport = self.ai_transport
+
+        def call():
+            return ai.send(prep, key, transport)
+
+        self.ai_btn.setEnabled(False)
+        self.message.setText("Asking Claude for ideas… (this can take up to a minute)")
+        if self.ai_sync:
+            self._ai_done(call(), width)
+            return
+        self._ai_worker = AIWorker(call, self)
+        self._ai_worker.done.connect(lambda r: self._ai_done(r, width))
+        self._ai_worker.start()
+
+    def _ai_done(self, result: "ai.AIResult", width: float):
+        self.ai_btn.setEnabled(True)
+        if width != self.wire_width.value():
+            self.message.setText("Wire width changed while waiting — AI ideas discarded.")
+            return
+        if result.suggestions:
+            self.gen_width = width
+            self.suggestions = result.suggestions + self.suggestions
+            self._refresh_icons(keep_row=False)
+            self.list.setCurrentRow(0)
+        self.message.setText(result.message)
+
     def shuffle(self):
         self.seed += 1
         self.generate()
@@ -206,7 +306,6 @@ class StudioPage(QWidget):
     def clear_preview(self):
         self.current = None
         self.layout_ = None
-        self.gen_width = 5.0  # width the current suggestions were made for
         self.title.clear()
         self.summary.clear()
         self.preview.clear()
@@ -219,8 +318,8 @@ class StudioPage(QWidget):
             return
         s = self.suggestions[row]
         self.current = s
-        self.layout_ = build_layout(s.sequence, self.wire_length.value(), self.spacing.value(),
-                                   self.gen_width)
+        self.layout_ = make_layout(self.library, s.sequence, self.wire_length.value(),
+                                   self.spacing.value(), self.gen_width, self.fit.currentData())
         self.title.setText(s.title)
         self.summary.setText(
             f"{self.layout_.strike_count} strikes · uses {self.layout_.used_length_mm:.1f} of "
@@ -231,7 +330,10 @@ class StudioPage(QWidget):
         img = render_wrapped(self.library, self.layout_, ppm, self.scroll.viewport().width() - 30)
         self.preview.setPixmap(pil_to_pixmap(img))
         unit = " → ".join(st.serial + (f" ({r}°)" if r else "") for st, r in s.sequence)
-        header = f"Repeat unit: {unit}\nRepeat it {self.layout_.strike_count} strikes in total.\n\n"
+        header = f"Repeat unit: {unit}\nRepeat it {self.layout_.strike_count} strikes in total.\n"
+        if s.note:
+            header += f"Idea: {s.note}\n"
+        header += "\n"
         self.steps.setPlainText(header + "\n".join(self.layout_.steps()))
         self._set_actions_enabled(True)
 
@@ -250,7 +352,8 @@ class StudioPage(QWidget):
             raise ValidationError("Pick a suggestion first")
         p = self.library.save_pattern(
             name, self.gen_width, self.spacing.value(), s.items, motif=s.motif,
-            wire_length_mm=self.wire_length.value(),
+            wire_length_mm=self.wire_length.value(), fit=self.fit.currentData(),
+            notes=s.note,
         )
         self.patternSaved.emit(p)
         return p
