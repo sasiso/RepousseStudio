@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -18,8 +19,9 @@ from PySide6.QtWidgets import (
 )
 
 from ..library import Library, ValidationError
+from ..generator import Layout
 from ..models import Pattern
-from ..render import export_reference_sheet, render_strip, wrap_rows
+from ..render import export_reference_sheet, render_strip, render_wrapped
 from .common import confirm, pattern_layout, pil_to_pixmap
 
 
@@ -92,10 +94,9 @@ class PatternsPage(QWidget):
                 text = "⚠ " + text + "\nUses a stamp in the Trash"
             lay = pattern_layout(self.library, p)
             icon = QIcon()
-            if lay:
-                short = lay
-                short.placements = lay.placements[: min(9, len(lay.placements))]
-                short.wire_length_mm = short.used_length_mm or lay.wire_length_mm
+            if lay and lay.placements:
+                short = Layout(lay.wire_width_mm, 0, lay.spacing_mm, lay.placements[:9])
+                short.wire_length_mm = short.used_length_mm
                 icon = QIcon(pil_to_pixmap(render_strip(self.library, short, 6, numbers=False)))
             item = QListWidgetItem(icon, text)
             item.setData(Qt.UserRole, p.id)
@@ -126,15 +127,20 @@ class PatternsPage(QWidget):
             self.steps.clear()
             return
         lay = pattern_layout(self.library, p)
-        warn = "  <b style='color:#b00020'>⚠ uses a stamp in the Trash — restore it or remake this pattern.</b>" if p.needs_attention else ""
+        warn = ""
+        if p.needs_attention:
+            bad = [st.serial if st else "a deleted stamp" for st, _ in self.library.pattern_stamps(p)
+                   if st is None or st.in_trash]
+            warn = (f"<br><b style='color:#b00020'>⚠ Uses {', '.join(dict.fromkeys(bad))} "
+                    f"(in the Trash or deleted) — restore it or remake this pattern.</b>")
         self.info.setText(
             f"<b>{p.name}</b> — {p.wire_width_mm:g} x {p.wire_length_mm:g} mm wire, "
             f"gap {p.spacing_mm:g} mm, {lay.strike_count if lay else 0} strikes{warn}"
         )
         if lay:
             ppm = max(6.0, min(24.0, 60 / p.wire_width_mm))
-            strip = render_strip(self.library, lay, ppm)
-            self.preview.setPixmap(pil_to_pixmap(wrap_rows(strip, self.scroll.viewport().width() - 30)))
+            img = render_wrapped(self.library, lay, ppm, self.scroll.viewport().width() - 30)
+            self.preview.setPixmap(pil_to_pixmap(img))
             self.steps.setPlainText("\n".join(lay.steps()))
 
     # ------------------------------------------------------------ actions
@@ -149,6 +155,9 @@ class PatternsPage(QWidget):
                                               "PNG image (*.png);;PDF (*.pdf)")
         return path
 
+    def _warn(self, title, text):
+        QMessageBox.warning(self, title, text)
+
     def rename_clicked(self):
         p = self.current()
         if not p:
@@ -157,7 +166,8 @@ class PatternsPage(QWidget):
         if ok:
             try:
                 self.library.rename_pattern(p.id, name)
-            except ValidationError:
+            except ValidationError as e:
+                self._warn("Rename pattern", str(e))
                 return
             self.refresh()
 

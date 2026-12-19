@@ -55,7 +55,11 @@ Main goal: **usability at the bench and in front of a client.**
 | REQ-022 | The Add Stamp dialog accepts a photo by drag-and-drop or Browse, shows a preview and a live "Serial will be …" preview, and keeps Save disabled until the input is valid. |
 | REQ-023 | Deleting a stamp from the Stamps page can be undone right away (Undo button in the status bar, or Ctrl+Z). |
 | REQ-024 | Pattern Studio: enter wire width → Generate → click a suggestion → large preview and steps → Save. |
-| REQ-025 | Client mode shows patterns full screen with large previews and no edit controls; arrow keys browse, Esc exits. |
+| REQ-028 | The Stamps grid can be sorted by serial, size, newest or name; an empty search result says "No stamps match"; the Trash button shows how many stamps are in the Trash. |
+| REQ-029 | Pattern Studio shows ideas as soon as it is opened and regenerates by itself when wire width or fill changes. Suggestions made for an old width are never shown or saved with a new width. An empty library gets its own message. |
+| REQ-030 | Reference sheet rows break between strikes, never through a stamp. PDF export is split into A4-shaped pages. |
+| REQ-031 | Cataloguing flow: Enter / Ctrl+Enter = Save & Next; after saving, a large banner shows the serial to engrave and the cursor goes back to the size field. Deleting a stamp forever lists the saved patterns that use it. |
+| REQ-025 | Client mode shows patterns full screen with large previews and no edit controls; arrow keys browse, Esc exits. It uses client-friendly wording (no serials or motif names) and hides patterns that need attention. |
 
 ## Quality
 

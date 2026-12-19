@@ -29,6 +29,7 @@ class StampsPage(QWidget):
     stampTrashed = Signal(int, str)  # id, serial
     libraryChanged = Signal()
     demoRequested = Signal()
+    trashRequested = Signal()
 
     def __init__(self, library: Library, parent=None):
         super().__init__(parent)
@@ -52,6 +53,13 @@ class StampsPage(QWidget):
         self.max_size.setPrefix("≤ ")
         self.max_size.setSuffix(" mm")
         self.max_size.valueChanged.connect(self.refresh)
+        self.sort = QComboBox()
+        for label, key in (("Sort: serial", "serial"), ("Sort: size", "size"),
+                           ("Sort: newest", "newest"), ("Sort: name", "name")):
+            self.sort.addItem(label, key)
+        self.sort.currentIndexChanged.connect(self.refresh)
+        self.trash_btn = QPushButton("Trash")
+        self.trash_btn.clicked.connect(self.trashRequested.emit)
         self.add_btn = QPushButton("+  Add stamp")
         mark_primary(self.add_btn)
         self.add_btn.clicked.connect(lambda: self.open_add_dialog())
@@ -60,6 +68,8 @@ class StampsPage(QWidget):
         bar.addWidget(self.search, 3)
         bar.addWidget(self.shape)
         bar.addWidget(self.max_size)
+        bar.addWidget(self.sort)
+        bar.addWidget(self.trash_btn)
         bar.addWidget(self.add_btn)
 
         self.grid = QListWidget()
@@ -97,6 +107,9 @@ class StampsPage(QWidget):
         el.addLayout(row)
         el.addStretch(2)
 
+        self.no_match = QLabel("No stamps match. Clear the search or filters.")
+        self.no_match.setAlignment(Qt.AlignCenter)
+        self.no_match.setProperty("role", "hint")
         self.count = QLabel()
         self.count.setProperty("role", "hint")
 
@@ -104,13 +117,24 @@ class StampsPage(QWidget):
         root.addLayout(bar)
         root.addWidget(self.grid, 1)
         root.addWidget(self.empty, 1)
+        root.addWidget(self.no_match)
         root.addWidget(self.count)
         self.refresh()
 
     # ------------------------------------------------------------ data
     def visible_stamps(self) -> list[Stamp]:
         max_size = self.max_size.value() or None
-        return self.library.list_stamps(self.search.text(), self.shape.currentData(), max_size)
+        stamps = self.library.list_stamps(self.search.text(), self.shape.currentData(), max_size)
+        key = self.sort.currentData()
+        if key == "serial":
+            stamps.sort(key=lambda s: s.serial)
+        elif key == "size":
+            stamps.sort(key=lambda s: (s.size_mm, s.serial))
+        elif key == "newest":
+            stamps.sort(key=lambda s: -s.id)
+        elif key == "name":
+            stamps.sort(key=lambda s: (s.display_name.lower(), s.serial))
+        return stamps
 
     def refresh(self, *_):
         stamps = self.visible_stamps()
@@ -126,6 +150,9 @@ class StampsPage(QWidget):
         total = self.library.count_stamps()
         self.empty.setVisible(total == 0)
         self.grid.setVisible(total > 0)
+        self.no_match.setVisible(total > 0 and not stamps)
+        n_trash = len(self.library.list_stamps(trash=True))
+        self.trash_btn.setText(f"Trash ({n_trash})" if n_trash else "Trash")
         filtered = len(stamps) != total
         self.count.setText(
             f"Showing {len(stamps)} of {total} stamps" if filtered else f"{total} stamps"

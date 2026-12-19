@@ -110,3 +110,31 @@ def test_preview_and_wrap(demo_lib):
     assert clear.mode == "RGBA" and clear.getpixel((0, 0))[3] == 0
     wrapped = wrap_rows(img, img.width // 2 + 1)
     assert wrapped.width <= img.width // 2 + 1 and wrapped.height > img.height
+
+
+@req("REQ-030")
+def test_rows_never_split_a_stamp(demo_lib):
+    from repousse_studio.render import split_layout
+    s = suggest_patterns(demo_lib.list_stamps(), 5.0).suggestions[1]
+    lay = build_layout(s.sequence, 180, 0.5, 5.0)
+    rows = split_layout(lay, 40)
+    assert sum(len(r.placements) for r in rows) == lay.strike_count
+    steps = [p.step for r in rows for p in r.placements]
+    assert steps == list(range(1, lay.strike_count + 1))
+    for r in rows:
+        assert r.placements[0].start_mm == 0
+        assert r.placements[-1].end_mm <= 40
+
+
+@req("REQ-030")
+def test_pdf_is_paginated_a4(demo_lib, tmp_path):
+    from repousse_studio.render import A4_RATIO, paginate, render_reference_sheet
+    s = suggest_patterns(demo_lib.list_stamps(), 5.0).suggestions[0]
+    lay = build_layout(s.sequence, 900, 0.5, 5.0)
+    sheet = render_reference_sheet(demo_lib, "Long", lay)
+    pages = paginate(sheet)
+    assert len(pages) >= 2
+    for p in pages:
+        assert abs(p.height / p.width - A4_RATIO) < 0.01
+    out = export_reference_sheet(demo_lib, tmp_path / "long.pdf", "Long", lay)
+    assert out.read_bytes().count(b"/Type /Page\n") + out.read_bytes().count(b"/Type /Page ") >= 1

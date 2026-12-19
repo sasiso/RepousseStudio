@@ -48,6 +48,8 @@ class MainWindow(QMainWindow):
         self.stamps.stampTrashed.connect(self._on_trashed)
         self.stamps.libraryChanged.connect(self.patterns.refresh)
         self.stamps.demoRequested.connect(self.load_demo)
+        self.stamps.trashRequested.connect(self.open_trash)
+        self.stamps.libraryChanged.connect(self._library_changed)
         self.studio.patternSaved.connect(lambda _p: self.patterns.refresh())
         self.patterns.showClientMode.connect(self.open_client_mode)
         self.tabs.currentChanged.connect(self._tab_changed)
@@ -111,8 +113,15 @@ class MainWindow(QMainWindow):
         w = self.tabs.widget(idx)
         if w is self.patterns:
             self.patterns.refresh()
+        if w is self.studio:
+            self.studio.ensure_generated()
         # Delete key only means "delete stamp" on the Stamps tab.
         self.act_delete.setEnabled(w is self.stamps)
+
+    def _library_changed(self):
+        # Stamps changed: old suggestions may be stale; regenerate when next opened.
+        self.studio.suggestions = []
+        self.studio.list.clear()
 
     def show_status(self, text: str):
         self.status_label.setText(text)
@@ -155,13 +164,15 @@ class MainWindow(QMainWindow):
     def open_trash(self):
         dlg = TrashDialog(self.library, self)
         dlg.exec()
+        self.stamps.refresh()
         if dlg.changed:
-            self.stamps.refresh()
             self.patterns.refresh()
+            self._library_changed()
 
     def load_demo(self):
         added = load_demo_stamps(self.library)
         self.stamps.refresh()
+        self._library_changed()
         self.tabs.setCurrentWidget(self.stamps)
         self.show_status(f"Loaded {len(added)} demo stamps. Try Pattern Studio next.")
 

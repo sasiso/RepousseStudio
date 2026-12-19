@@ -192,7 +192,7 @@ class Layout:
 
     def steps(self) -> list[str]:
         return [
-            f"{p.step:>3}. {p.stamp.serial}  rot {p.rotation:>3}°  at {p.start_mm:.1f}-{p.end_mm:.1f} mm"
+            f"{p.step:>3}. {p.stamp.serial}  rotate {p.rotation:>3}°  from {p.start_mm:.1f} to {p.end_mm:.1f} mm"
             for p in self.placements
         ]
 

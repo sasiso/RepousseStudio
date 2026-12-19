@@ -148,7 +148,7 @@ def test_add_dialog_save_and_next(qtbot, lib, photo):
     dlg.save_and_next()
     assert lib.count_stamps() == 1
     assert dlg.photo_path is None and dlg.name.text() == ""
-    assert "R50-001" in dlg.serial_hint.text()  # tells you what to engrave
+    assert "R50-001" in dlg.engrave.text() and dlg.engrave.isVisibleTo(dlg)  # what to engrave
     assert dlg.serial_label.text() == "Serial will be: R50-002"
     assert dlg.width.value() == 5.0  # size kept for the next stamp
     dlg.set_photo(str(photo))
@@ -238,7 +238,8 @@ def test_studio_generate_select_save(win, demo_lib, monkeypatch):
     studio.list.setCurrentRow(2)
     assert studio.title.text() == studio.suggestions[2].title
     assert not studio.preview.pixmap().isNull()
-    assert studio.steps.toPlainText().startswith("  1.")
+    assert studio.steps.toPlainText().startswith("Repeat unit:")
+    assert "\n  1. " in studio.steps.toPlainText()
     assert studio.save_btn.isEnabled()
     monkeypatch.setattr(studio, "_ask_text", lambda *a: ("Gold band", True))
     studio.save_clicked()
@@ -350,7 +351,7 @@ def test_client_mode_falls_back_to_stamps_and_empty(qtbot, lib, demo_lib):
     for s in demo_lib.list_stamps():
         demo_lib.trash_stamp(s.id)
     cm.load()
-    assert cm.title.text() == "Nothing to show yet"
+    assert cm.title.text() == "Designs coming soon"
     cm.next()  # harmless with nothing to show
 
 
@@ -360,3 +361,111 @@ def test_f11_opens_client_mode(win, demo_lib, monkeypatch):
     win.act_client.trigger()
     assert win.client is not None and win.client.isVisible()
     win.client.close()
+
+
+# ---------------------------------------------------------------- review fixes
+@req("REQ-028")
+def test_sort_no_match_and_trash_count(win, add):
+    a = add(Shape.ROUND, 5, name="Zed")
+    b = add(Shape.SQUARE, 3, name="Alpha")
+    page = win.stamps
+    page.refresh()
+    order = lambda: [page.grid.item(i).data(Qt.UserRole) for i in range(page.grid.count())]
+    page.sort.setCurrentIndex(page.sort.findData("size"))
+    assert order() == [b.id, a.id]
+    page.sort.setCurrentIndex(page.sort.findData("name"))
+    assert order() == [b.id, a.id]
+    page.sort.setCurrentIndex(page.sort.findData("newest"))
+    assert order() == [b.id, a.id]
+    page.sort.setCurrentIndex(page.sort.findData("serial"))
+    assert order() == [a.id, b.id]  # R50-001 < S30-002
+    page.search.setText("zzzz")
+    assert page.no_match.isVisible()
+    page.search.clear()
+    assert not page.no_match.isVisible()
+    page.select_stamp(a.id)
+    page.delete_selected()
+    assert page.trash_btn.text() == "Trash (1)"
+
+
+@req("REQ-029")
+def test_studio_auto_generates_on_open(win, demo_lib):
+    win.stamps.refresh()
+    win._library_changed()
+    win.tabs.setCurrentWidget(win.studio)
+    assert win.studio.list.count() > 0
+
+
+@req("REQ-029")
+def test_studio_width_change_hides_stale_ideas(win, demo_lib, qtbot):
+    s = win.studio
+    s.generate()
+    assert s.gen_width == 5.0
+    s.wire_width.setValue(3.0)
+    assert s.list.count() == 0 and not s.save_btn.isEnabled()
+    qtbot.waitUntil(lambda: s.list.count() > 0, timeout=3000)
+    assert s.gen_width == 3.0
+    for sug in s.suggestions:
+        assert all(st.across(r) <= 3.0 for st, r in sug.sequence)
+
+
+@req("REQ-029")
+def test_studio_empty_library_message(win):
+    win.studio.generate()
+    assert "library is empty" in win.studio.message.text()
+
+
+@req("REQ-031")
+def test_save_next_focus_and_shortcut(qtbot, lib, photo):
+    dlg = StampDialog(lib)
+    qtbot.addWidget(dlg)
+    assert dlg.next_btn.isDefault()
+    assert "photo" in dlg.error.text()
+    dlg.set_photo(str(photo))
+    assert dlg.error.text() == ""
+    dlg._next_if_valid()
+    assert lib.count_stamps() == 1
+    dlg._next_if_valid()  # no photo now → nothing saved
+    assert lib.count_stamps() == 1
+
+
+@req("REQ-031")
+def test_purge_confirm_lists_patterns(qtbot, demo_lib, monkeypatch):
+    from repousse_studio.models import PatternItem
+    st = demo_lib.list_stamps()[0]
+    demo_lib.save_pattern("Bangle", 5, 0.5, [PatternItem(st.id)])
+    demo_lib.trash_stamp(st.id)
+    dlg = TrashDialog(demo_lib)
+    qtbot.addWidget(dlg)
+    seen = []
+    monkeypatch.setattr(dlg, "_confirm", lambda t, text: seen.append(text) or False)
+    dlg.list.item(0).setSelected(True)
+    dlg.purge_selected()
+    assert "Bangle" in seen[0]
+    assert demo_lib.get_stamp(st.id) is not None  # declined → kept
+
+
+@req("REQ-025")
+def test_client_mode_hides_attention_and_jargon(qtbot, demo_lib):
+    from repousse_studio.models import PatternItem
+    a, b = demo_lib.list_stamps()[:2]
+    demo_lib.save_pattern("Good", 5, 0.5, [PatternItem(a.id)], motif="Single")
+    demo_lib.save_pattern("Broken", 5, 0.5, [PatternItem(b.id)], motif="Single")
+    demo_lib.trash_stamp(b.id)
+    cm = ClientModeWindow(demo_lib)
+    qtbot.addWidget(cm)
+    assert [t for t, _, _ in cm.slides] == ["Good"]
+    assert a.serial not in cm.subtitle.text() and "Single" not in cm.subtitle.text()
+
+
+@req("REQ-018")
+def test_rename_blank_shows_warning(qtbot, demo_lib, monkeypatch):
+    from repousse_studio.models import PatternItem
+    demo_lib.save_pattern("P", 5, 0.5, [PatternItem(demo_lib.list_stamps()[0].id)])
+    page = PatternsPage(demo_lib)
+    qtbot.addWidget(page)
+    warned = []
+    monkeypatch.setattr(page, "_ask_text", lambda *a: ("  ", True))
+    monkeypatch.setattr(page, "_warn", lambda t, text: warned.append(text))
+    page.rename_clicked()
+    assert warned and page.current().name == "P"

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QIcon
+from PySide6.QtGui import QFont, QFontDatabase, QIcon
 from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from ..generator import Suggestion, build_layout, suggest_patterns
 from ..library import Library, ValidationError
-from ..render import export_reference_sheet, render_preview, render_strip, wrap_rows
+from ..render import export_reference_sheet, render_preview, render_wrapped
 from .common import mark_primary, pil_to_pixmap
 
 
@@ -40,6 +40,7 @@ class StudioPage(QWidget):
         self.suggestions: list[Suggestion] = []
         self.current: Suggestion | None = None
         self.layout_ = None
+        self.gen_width = 5.0  # width the current suggestions were made for
 
         self.wire_width = self._spin(0.5, 50, 5.0, " mm")
         self.wire_width.setToolTip("Width of the gold wire or strip the stamps go across")
@@ -60,6 +61,12 @@ class StudioPage(QWidget):
         self.shuffle_btn.clicked.connect(self.shuffle)
         for sp in (self.wire_width, self.min_fill):
             sp.lineEdit().returnPressed.connect(self.generate)
+        # Regenerate automatically shortly after the width or fill changes.
+        self._regen_timer = QTimer(self)
+        self._regen_timer.setSingleShot(True)
+        self._regen_timer.timeout.connect(self.generate)
+        self.wire_width.valueChanged.connect(self._width_changed)
+        self.min_fill.valueChanged.connect(lambda *_: self._regen_timer.start(400))
 
         form = QFormLayout()
         form.addRow("Wire width", self.wire_width)
@@ -74,8 +81,10 @@ class StudioPage(QWidget):
         self.message.setWordWrap(True)
         self.message.setProperty("role", "hint")
         self.list = QListWidget()
-        self.list.setIconSize(QSize(300, 44))
-        self.list.setSpacing(4)
+        self.list.setIconSize(QSize(200, 34))
+        self.list.setSpacing(3)
+        self.list.setWordWrap(True)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.list.currentRowChanged.connect(self.select)
 
         left = QWidget()
@@ -100,9 +109,7 @@ class StudioPage(QWidget):
         scroll.setMinimumHeight(170)
         self.steps = QPlainTextEdit()
         self.steps.setReadOnly(True)
-        mono = QFont("Consolas")
-        mono.setStyleHint(QFont.Monospace)
-        self.steps.setFont(mono)
+        self.steps.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
         self.save_btn = QPushButton("Save pattern…")
         mark_primary(self.save_btn)
         self.save_btn.clicked.connect(self.save_clicked)
@@ -126,7 +133,7 @@ class StudioPage(QWidget):
         split.addWidget(left)
         split.addWidget(right)
         split.setStretchFactor(1, 2)
-        split.setSizes([380, 800])
+        split.setSizes([470, 760])
         root = QVBoxLayout(self)
         root.addWidget(split)
         for sp in (self.wire_length, self.spacing):
@@ -147,9 +154,32 @@ class StudioPage(QWidget):
         self.export_btn.setEnabled(on)
 
     # ------------------------------------------------------------ generate
+    def _width_changed(self, *_):
+        # Old suggestions were made for another width: hide them until regenerated.
+        if self.suggestions:
+            self.suggestions = []
+            self.list.clear()
+            self.clear_preview()
+            self.message.setText("Updating suggestions…")
+        self._regen_timer.start(400)
+
+    def ensure_generated(self):
+        """Called when the tab is opened: show ideas straight away."""
+        if not self.suggestions:
+            self.generate()
+
     def generate(self):
+        self._regen_timer.stop()
+        if self.library.count_stamps() == 0:
+            self.suggestions = []
+            self.list.clear()
+            self.message.setText("Your library is empty. Add stamps on the Stamps tab, "
+                                 "or use Stamps → Load demo stamps to try it out.")
+            self.clear_preview()
+            return
+        self.gen_width = self.wire_width.value()
         result = suggest_patterns(
-            self.library.list_stamps(), self.wire_width.value(),
+            self.library.list_stamps(), self.gen_width,
             min_fill=self.min_fill.value() / 100, seed=self.seed,
         )
         self.suggestions = result.suggestions
@@ -176,6 +206,7 @@ class StudioPage(QWidget):
     def clear_preview(self):
         self.current = None
         self.layout_ = None
+        self.gen_width = 5.0  # width the current suggestions were made for
         self.title.clear()
         self.summary.clear()
         self.preview.clear()
@@ -189,17 +220,19 @@ class StudioPage(QWidget):
         s = self.suggestions[row]
         self.current = s
         self.layout_ = build_layout(s.sequence, self.wire_length.value(), self.spacing.value(),
-                                   self.wire_width.value())
+                                   self.gen_width)
         self.title.setText(s.title)
         self.summary.setText(
             f"{self.layout_.strike_count} strikes · uses {self.layout_.used_length_mm:.1f} of "
             f"{self.wire_length.value():g} mm · repeat: "
             + " → ".join(f"{st.serial}" + (f" ({r}°)" if r else "") for st, r in s.sequence)
         )
-        ppm = max(6.0, min(24.0, 60 / self.wire_width.value()))
-        strip = render_strip(self.library, self.layout_, ppm)
-        self.preview.setPixmap(pil_to_pixmap(wrap_rows(strip, self.scroll.viewport().width() - 30)))
-        self.steps.setPlainText("\n".join(self.layout_.steps()))
+        ppm = max(6.0, min(24.0, 60 / self.gen_width))
+        img = render_wrapped(self.library, self.layout_, ppm, self.scroll.viewport().width() - 30)
+        self.preview.setPixmap(pil_to_pixmap(img))
+        unit = " → ".join(st.serial + (f" ({r}°)" if r else "") for st, r in s.sequence)
+        header = f"Repeat unit: {unit}\nRepeat it {self.layout_.strike_count} strikes in total.\n\n"
+        self.steps.setPlainText(header + "\n".join(self.layout_.steps()))
         self._set_actions_enabled(True)
 
     # ------------------------------------------------------------ save/export
@@ -216,7 +249,7 @@ class StudioPage(QWidget):
         if not s:
             raise ValidationError("Pick a suggestion first")
         p = self.library.save_pattern(
-            name, self.wire_width.value(), self.spacing.value(), s.items, motif=s.motif,
+            name, self.gen_width, self.spacing.value(), s.items, motif=s.motif,
             wire_length_mm=self.wire_length.value(),
         )
         self.patternSaved.emit(p)

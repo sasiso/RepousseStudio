@@ -34,7 +34,7 @@ class ClientModeWindow(QWidget):
         self.counter.setStyleSheet("font-size: 12pt; color: #8a8170;")
         hint = QLabel("←  →  browse      Esc  exit")
         hint.setAlignment(Qt.AlignCenter)
-        hint.setStyleSheet("font-size: 10pt; color: #5f584c;")
+        hint.setStyleSheet("font-size: 11pt; color: #9a8f78;")
 
         root = QVBoxLayout(self)
         root.setContentsMargins(40, 40, 40, 30)
@@ -49,24 +49,26 @@ class ClientModeWindow(QWidget):
         """Patterns first; if there are none, show the stamp faces."""
         self.slides = []
         for p in self.library.list_patterns():
+            if p.needs_attention:  # can't be made right now: don't show it to clients
+                continue
             seq = pattern_sequence(self.library, p)
             if not seq:
                 continue
             img = render_preview(self.library, seq, p.wire_width_mm, p.spacing_mm,
-                                 repeats=4, px_per_mm=max(10, 110 / p.wire_width_mm),
+                                 repeats=4, px_per_mm=max(20, 220 / p.wire_width_mm),
                                  background=None)
-            self.slides.append((p.name, f"{p.wire_width_mm:g} mm wire · {p.motif}", pil_to_pixmap(img)))
+            self.slides.append((p.name, f"on {p.wire_width_mm:g} mm wire", pil_to_pixmap(img)))
         if not self.slides:
             for s in self.library.list_stamps():
                 pm = QPixmap(str(self.library.image_file(s)))
-                self.slides.append((s.display_name, f"{s.serial} · {s.width_mm:g} x {s.height_mm:g} mm", pm))
+                self.slides.append((s.display_name, f"{s.width_mm:g} mm pattern stamp", pm))
         self.index = 0
         self.show_slide()
 
     def show_slide(self):
         if not self.slides:
-            self.title.setText("Nothing to show yet")
-            self.subtitle.setText("Add stamps or save a pattern first")
+            self.title.setText("Designs coming soon")
+            self.subtitle.setText("")
             self.image.clear()
             self.counter.clear()
             return

@@ -454,6 +454,12 @@ class Library:
         self.db.execute("DELETE FROM patterns WHERE id=?", (pattern_id,))
         self.db.commit()
 
+    def patterns_using(self, stamp_id: int) -> list[Pattern]:
+        ids = [r[0] for r in self.db.execute(
+            "SELECT DISTINCT pattern_id FROM pattern_items WHERE stamp_id=? ORDER BY pattern_id",
+            (stamp_id,))]
+        return [self.get_pattern(i) for i in ids]
+
     def pattern_stamps(self, pattern: Pattern) -> list[tuple[Stamp | None, int]]:
         return [(self.get_stamp(it.stamp_id), it.rotation) for it in pattern.items]
 

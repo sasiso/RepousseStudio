@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -35,7 +35,7 @@ def image_paths_from_mime(mime) -> list[str]:
     out = []
     for url in mime.urls():
         if url.isLocalFile() and Path(url.toLocalFile()).suffix.lower() in IMAGE_EXTS:
-            out.append(url.toLocalFile())
+            out.append(str(Path(url.toLocalFile())))
     return out
 
 
@@ -123,6 +123,13 @@ class StampDialog(QDialog):
         self.serial_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.serial_hint = QLabel()
         self.serial_hint.setProperty("role", "hint")
+        self.serial_hint.setWordWrap(True)
+        self.engrave = QLabel()
+        self.engrave.setStyleSheet(
+            "background:#2f6b2f; color:white; font-size:18pt; font-weight:700;"
+            " padding:8px 12px; border-radius:6px;")
+        self.engrave.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.engrave.hide()
         self.error = QLabel()
         self.error.setProperty("role", "error")
         self.error.setWordWrap(True)
@@ -132,6 +139,7 @@ class StampDialog(QDialog):
         right.addSpacing(8)
         right.addWidget(self.serial_label)
         right.addWidget(self.serial_hint)
+        right.addWidget(self.engrave)
         right.addWidget(self.error)
         right.addStretch(1)
 
@@ -141,11 +149,17 @@ class StampDialog(QDialog):
 
         self.save_btn = QPushButton("Save")
         mark_primary(self.save_btn)
-        self.save_btn.setDefault(True)
         self.save_btn.clicked.connect(self.save_and_close)
-        self.next_btn = QPushButton("Save && Next")
-        self.next_btn.setToolTip("Save this stamp and start the next one (keeps shape and size)")
+        self.next_btn = QPushButton("Save && Next  (Ctrl+Enter)")
+        self.next_btn.setToolTip("Save this stamp and start the next one (keeps shape, size and tags)")
         self.next_btn.clicked.connect(self.save_and_next)
+        if stamp:
+            self.save_btn.setDefault(True)
+        else:
+            mark_primary(self.next_btn)
+            self.next_btn.setDefault(True)  # Enter = Save & Next while cataloguing
+            for key in ("Ctrl+Return", "Ctrl+Enter"):
+                QShortcut(QKeySequence(key), self, activated=self._next_if_valid)
         self.cancel_btn = QPushButton("Close" if not stamp else "Cancel")
         self.cancel_btn.clicked.connect(self.reject)
         buttons = QHBoxLayout()
@@ -180,6 +194,10 @@ class StampDialog(QDialog):
             self.set_photo(photo)
         self._sync_height()
         self.refresh()
+        # Keyboard order: photo → shape → sizes → details → buttons.
+        self.setTabOrder(self.browse_btn, self.shape)
+        self.setTabOrder(self.shape, self.width)
+        (self.width if (photo or stamp) else self.browse_btn).setFocus()
 
     # ------------------------------------------------------------ helpers
     def _size_spin(self) -> QDoubleSpinBox:
@@ -188,6 +206,7 @@ class StampDialog(QDialog):
         sp.setDecimals(1)
         sp.setSingleStep(0.1)
         sp.setSuffix(" mm")
+        sp.setToolTip(f"{MIN_SIZE_MM:g} to {MAX_SIZE_MM:g} mm")
         return sp
 
     def _sync_height(self, *_):
@@ -229,11 +248,13 @@ class StampDialog(QDialog):
             self.serial_label.setText(
                 "Serial will be: " + self.library.preview_serial(shape, self.width.value(), self.height.value())
             )
-            last = f"Last saved: {self.saved[-1].serial} — engrave it now.  " if self.saved else ""
-            self.serial_hint.setText(last + "Drop a photo, check the size, then Save.")
+            done = f"{len(self.saved)} saved this session.  " if self.saved else ""
+            self.serial_hint.setText(done + "Drop a photo, check the size, then Save && Next.")
         ok = self.is_valid()
         self.save_btn.setEnabled(ok)
         self.next_btn.setEnabled(ok)
+        if not keep_error:
+            self.error.setText("" if ok else "Add the stamp face photo to save.")
 
     # ------------------------------------------------------------ saving
     def _save(self) -> Stamp | None:
@@ -262,10 +283,19 @@ class StampDialog(QDialog):
         if self._save():
             self.accept()
 
+    def _next_if_valid(self):
+        if self.is_valid():
+            self.save_and_next()
+
     def save_and_next(self):
-        if self._save():
+        s = self._save()
+        if s:
+            self.engrave.setText(f"Saved — engrave:  {s.serial}")
+            self.engrave.show()
             self.photo_path = None
             self.photo.clear_photo()
             self.name.clear()
             self.notes.clear()
             self.refresh()
+            self.width.setFocus()
+            self.width.selectAll()

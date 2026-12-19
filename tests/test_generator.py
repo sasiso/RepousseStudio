@@ -161,8 +161,8 @@ def test_steps_numbered_with_serial_rotation_position(lib, add):
     steps = lay.steps()
     assert len(steps) == 2
     assert steps[0].split()[0] == "1."
-    assert "R50-001" in steps[0] and "rot   0°" in steps[0] and "0.0-5.0 mm" in steps[0]
-    assert steps[1].startswith("  2.") and "180°" in steps[1] and "5.5-10.5 mm" in steps[1]
+    assert "R50-001" in steps[0] and "rotate   0°" in steps[0] and "from 0.0 to 5.0 mm" in steps[0]
+    assert steps[1].startswith("  2.") and "180°" in steps[1] and "from 5.5 to 10.5 mm" in steps[1]
     assert lay.placements[1].centre_mm == 8.0
 
 

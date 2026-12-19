@@ -72,8 +72,11 @@ class TrashDialog(QDialog):
 
     def purge_selected(self):
         ids = self._ids()
-        if ids and self._confirm("Delete forever",
-                                 f"Delete {len(ids)} stamp(s) forever? This cannot be undone."):
+        affected = sorted({p.name for sid in ids for p in self.library.patterns_using(sid)})
+        text = f"Delete {len(ids)} stamp(s) forever? This cannot be undone."
+        if affected:
+            text += "\n\nThese saved patterns use them and will need remaking:\n• " + "\n• ".join(affected)
+        if ids and self._confirm("Delete forever", text):
             for sid in ids:
                 self.library.purge_stamp(sid)
             self.changed = True
